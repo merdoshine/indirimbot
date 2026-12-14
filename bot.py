@@ -30,9 +30,19 @@ HB_HOST = "hepsiburada.com"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,"
+        "image/avif,image/webp,*/*;q=0.8"
     ),
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
+    "Accept-Encoding": "gzip, deflate",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
 }
 
 logging.basicConfig(
@@ -67,20 +77,48 @@ def parse_campaigns(html_text, base_url, host_suffix=HB_HOST):
     return items
 
 
+class FetchError(Exception):
+    """Okuma hatasi; HTTP durum kodunu mesaja koyar (ornek: HTTP 403)."""
+
+
 def fetch_hb():
-    r = requests.get(HB_URL, headers=HEADERS, timeout=25)
-    r.raise_for_status()
-    return parse_campaigns(r.text, HB_URL)
+    last = None
+    for attempt in range(2):
+        if attempt:
+            time.sleep(3)
+        try:
+            with requests.Session() as sess:
+                sess.headers.update(HEADERS)
+                r = sess.get(HB_URL, timeout=25)
+        except requests.RequestException as e:
+            last = FetchError(type(e).__name__)
+            log.warning("Hepsiburada baglanti hatasi (deneme %d): %s", attempt + 1, e)
+            continue
+        if r.status_code == 200:
+            return parse_campaigns(r.text, HB_URL)
+        server = r.headers.get("Server", "?")
+        log.warning(
+            "Hepsiburada HTTP %s (deneme %d), Server=%s, govde=%d bayt",
+            r.status_code, attempt + 1, server, len(r.content),
+        )
+        last = FetchError(f"HTTP {r.status_code}")
+    raise last
 
 
 def get_hb(refresh=False):
+    """(zaman, liste, bayat_mi). Okuma basarisizsa eski liste varsa onu doner."""
     now = time.time()
     hit = _cache.get("hb")
     if hit and not refresh and now - hit[0] < CACHE_SECONDS:
-        return hit
-    items = fetch_hb()
+        return hit[0], hit[1], False
+    try:
+        items = fetch_hb()
+    except FetchError:
+        if hit:
+            return hit[0], hit[1], True
+        raise
     _cache["hb"] = (now, items)
-    return _cache["hb"]
+    return now, items, False
 
 
 # --------------------------------------------------------------- arayuz
@@ -100,7 +138,7 @@ def menu_markup():
     )
 
 
-def render_hb_page(items, ts, page):
+def render_hb_page(items, ts, page, stale=False):
     pages = max(1, (len(items) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(max(page, 0), pages - 1)
     chunk = items[page * PAGE_SIZE : (page + 1) * PAGE_SIZE]
@@ -112,6 +150,8 @@ def render_hb_page(items, ts, page):
             f'{html.escape(it["title"])}</a>'
         )
     lines += ["", f"<i>{ago} dk önce güncellendi</i>"]
+    if stale:
+        lines.append("<i>⚠ Hepsiburada şu an engelliyor, son kayıtlı liste gösteriliyor.</i>")
 
     nav = []
     if page > 0:
@@ -156,12 +196,12 @@ async def safe_edit(q, text, markup, html_mode=False):
 
 async def show_hb(q, page, refresh):
     try:
-        ts, items = await asyncio.to_thread(get_hb, refresh)
+        ts, items, stale = await asyncio.to_thread(get_hb, refresh)
     except Exception as e:
         log.warning("Hepsiburada okunamadi: %s", e)
         await safe_edit(
             q,
-            f"Hepsiburada kampanyalarını okuyamadım ({type(e).__name__}).\n"
+            f"Hepsiburada kampanyalarını okuyamadım ({e or type(e).__name__}).\n"
             "Site geçici olarak engelliyor olabilir, biraz sonra tekrar dene.",
             InlineKeyboardMarkup(
                 [
@@ -181,7 +221,7 @@ async def show_hb(q, page, refresh):
             ),
         )
         return
-    text, markup = render_hb_page(items, ts, page)
+    text, markup = render_hb_page(items, ts, page, stale)
     await safe_edit(q, text, markup, html_mode=True)
 
 

@@ -53,3 +53,38 @@ def test_html_is_escaped():
     text, _ = bot.render_hb_page(items, __import__("time").time(), 0)
     assert "<b>kotu</b>" not in text
     assert "&lt;b&gt;kotu&lt;/b&gt; &amp; co" in text
+
+
+class _Resp:
+    def __init__(self, code, text=""):
+        self.status_code, self.text, self.content, self.headers = code, text, text.encode(), {}
+
+
+def _patch_get(monkeypatch, responses):
+    calls = iter(responses)
+
+    class S:
+        headers = {}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, *a, **k): return next(calls)
+
+    monkeypatch.setattr(bot.requests, "Session", S)
+    monkeypatch.setattr(bot.time, "sleep", lambda s: None)
+
+
+def test_fetch_error_has_status_code(monkeypatch):
+    _patch_get(monkeypatch, [_Resp(403), _Resp(403)])
+    try:
+        bot.fetch_hb()
+        assert False
+    except bot.FetchError as e:
+        assert str(e) == "HTTP 403"
+
+
+def test_stale_cache_on_block(monkeypatch):
+    bot._cache["hb"] = (1.0, [{"title": "Eski kampanya", "url": "https://x/kampanyalar/a"}])
+    _patch_get(monkeypatch, [_Resp(403), _Resp(403)])
+    ts, items, stale = bot.get_hb(refresh=True)
+    assert stale and items[0]["title"] == "Eski kampanya"
+    bot._cache.clear()
