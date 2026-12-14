@@ -38,6 +38,7 @@ HEADERS = {
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)  # istekler token'i loga yazmasin
 log = logging.getLogger("indirimbot")
 
 _cache = {}  # anahtar -> (zaman, liste)
